@@ -35,14 +35,14 @@
 <body>
 <div id="info"></div>
 <canvas id="c" width="480" height="416"></canvas>
-<p id="keys">방향키: 이동 / 스페이스: 폭탄 / Enter: 시작·다시 하기 / P: 일시정지</p>
+<p id="keys">방향키: 이동 / 스페이스: 폭탄 / Enter: 시작·다시 하기 / P: 일시정지 / M: 음악 켜고 끄기</p>
 <div id="touch">
   <div id="pad">
     <i></i><span>▲</span><i></i>
     <span>◀</span><span></span><span>▶</span>
     <i></i><span>▼</span><i></i>
   </div>
-  <div id="menu"><button id="startBtn">시작</button><button id="pauseBtn">정지</button></div>
+  <div id="menu"><button id="startBtn">시작</button><button id="pauseBtn">정지</button><button id="musicBtn">음악</button></div>
   <button id="bombBtn">폭탄</button>
 </div>
 <script>
@@ -55,14 +55,144 @@ const held = [];
 const touch = matchMedia("(any-pointer: coarse)").matches;
 let map, items, bombs, fires, enemies, player, stage, lives, score, state = "title", audio;
 
-function sound(freq, dur) {
+// 8비트 게임기 느낌: 사각파 음표와 거친 잡음
+function tone(freq, delay, dur, type = "square", vol = 0.12, slideTo) {
   if (!audio) return;
+  const t = audio.currentTime + delay;
   const o = audio.createOscillator(), g = audio.createGain();
-  o.type = "square"; o.frequency.value = freq;
-  g.gain.setValueAtTime(0.15, audio.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + dur);
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
   o.connect(g).connect(audio.destination);
-  o.start(); o.stop(audio.currentTime + dur);
+  o.start(t); o.stop(t + dur);
+}
+function noise(dur, vol) {
+  if (!audio) return;
+  const buf = audio.createBuffer(1, Math.floor(audio.sampleRate * dur), audio.sampleRate);
+  const data = buf.getChannelData(0);
+  let v = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (i % 24 === 0) v = Math.random() * 2 - 1;   // 값을 유지해 지직거리는 소리
+    data[i] = v * (1 - i / data.length);
+  }
+  const src = audio.createBufferSource(), g = audio.createGain();
+  src.buffer = buf; g.gain.value = vol;
+  src.connect(g).connect(audio.destination);
+  src.start();
+}
+const jingle = (notes, step) => notes.forEach((f, i) => tone(f, i * step, step * 1.5));
+const SFX = {
+  start: () => jingle([523, 659, 784, 1047], 0.09),
+  place: () => tone(330, 0, 0.12, "square", 0.12, 110),
+  boom:  () => { noise(0.5, 0.35); tone(160, 0, 0.4, "square", 0.15, 30); },
+  item:  () => jingle([523, 784, 1047, 1568], 0.05),
+  fruit: () => { tone(988, 0, 0.08); tone(1319, 0.08, 0.25); },
+  kill:  () => tone(300, 0, 0.2, "square", 0.12, 1200),
+  shoot: () => tone(1400, 0, 0.18, "sawtooth", 0.1, 200),
+  die:   () => jingle([784, 659, 523, 392, 262, 196], 0.1),
+  clear: () => jingle([523, 523, 523, 659, 784, 659, 784, 1047], 0.11),
+  over:  () => jingle([392, 330, 262, 220, 196, 131], 0.2),
+};
+// 배경음악 (0은 쉼표)
+const MELODY = [523,0,659,784,659,0,523,0, 587,0,698,880,698,0,587,0, 659,0,784,988,784,659,587,0, 523,659,587,494,523,0,0,0];
+const BASS = [131,147,165,131];
+let music = true, beat = 0, beatTime = 0;
+function playMusic(dt) {
+  if (!music || (beatTime -= dt) > 0) return;
+  beatTime += 0.15;
+  const i = beat++ % MELODY.length;
+  if (MELODY[i]) tone(MELODY[i], 0, 0.12, "square", 0.035);
+  if (i % 2 === 0) tone(BASS[Math.floor(i / 8)] * (i % 4 ? 2 : 1), 0, 0.14, "triangle", 0.12);
+}
+function toggleMusic() { music = !music; beatTime = 0; }
+
+// 과일 보너스: 점수가 높을수록 드물게 나옴
+const FRUITS = [["🍎",200,40], ["🍌",300,30], ["🍇",500,20], ["🍉",1000,10]];
+const ENEMY_SCORE = { slime:100, chaser:200, gunner:300 };
+let fruits, bullets, popups, fruitTimer;
+
+function spawnFruit() {
+  const spots = [];
+  for (let y = 1; y < H-1; y++) for (let x = 1; x < W-1; x++)
+    if (free(x, y) && !items[key(x, y)] && !fruits.some(f => f.x === x && f.y === y) &&
+        Math.hypot(x - player.x, y - player.y) > 3) spots.push([x, y]);
+  if (!spots.length) return;
+  const [x, y] = spots[Math.floor(Math.random() * spots.length)];
+  let r = Math.random() * 100;
+  const kind = FRUITS.find(f => (r -= f[2]) < 0) || FRUITS[0];
+  fruits.push({ x, y, icon:kind[0], score:kind[1], time:9 });
+}
+
+// 총병: 플레이어와 일직선이고 가리는 것이 없으면 잠깐 겨눈 뒤 발사
+function lineOfSight(e) {
+  const [px, py] = pos(player);
+  const tx = Math.round(px), ty = Math.round(py);
+  if (e.x !== tx && e.y !== ty) return;
+  const dx = Math.sign(tx - e.x), dy = Math.sign(ty - e.y);
+  if (!dx && !dy) return;
+  for (let x = e.x + dx, y = e.y + dy; x !== tx || y !== ty; x += dx, y += dy)
+    if (!free(x, y)) return;
+  return [dx, dy];
+}
+
+function updateEnemy(e, dt) {
+  if (e.type === "gunner") {
+    if (e.aim) {   // 겨누는 동안은 멈춤
+      if ((e.aimTime -= dt) <= 0) {
+        bullets.push({ x:e.x, y:e.y, dx:e.aim[0], dy:e.aim[1] });
+        e.aim = null; e.cool = 3;
+        SFX.shoot();
+      }
+      return;
+    }
+    e.cool -= dt;
+    if (e.cool <= 0 && player.safe <= 0 && e.x === e.nx && e.y === e.ny) {
+      const d = lineOfSight(e);
+      if (d) { e.aim = d; e.aimTime = 0.6; tone(1800, 0, 0.08); return; }
+    }
+  }
+  move(e, dt, e.type === "chaser" ? chase : wander);
+}
+
+// 추격병: 대부분 플레이어 쪽으로 다가옴
+function chase(e) {
+  const dist = ([dx, dy]) => Math.abs(e.x + dx - player.x) + Math.abs(e.y + dy - player.y);
+  const open = Object.values(DIRS).filter(([dx, dy]) => free(e.x+dx, e.y+dy));
+  if (Math.random() < 0.7) return e.dir = open.sort((p, q) => dist(p) - dist(q))[0];
+  return wander(e);
+}
+
+function updateExtras(dt) {
+  if ((fruitTimer -= dt) <= 0) {
+    fruitTimer = 5;
+    if (fruits.length < 3) spawnFruit();
+  }
+  const [px, py] = pos(player);
+  fruits = fruits.filter(f => {
+    if (Math.hypot(f.x - px, f.y - py) < 0.6) {
+      score += f.score; SFX.fruit();
+      popups.push({ x:f.x, y:f.y, text:"+" + f.score, time:1 });
+      return false;
+    }
+    return (f.time -= dt) > 0;
+  });
+  popups.forEach(p => { p.time -= dt; p.y -= dt; });
+  popups = popups.filter(p => p.time > 0);
+}
+
+// 총알을 움직이고 플레이어가 맞았는지 알려 줌
+function updateBullets(dt) {
+  let hit = false;
+  const [px, py] = pos(player);
+  bullets = bullets.filter(b => {
+    b.x += b.dx * 6 * dt; b.y += b.dy * 6 * dt;
+    if (!free(Math.round(b.x), Math.round(b.y))) return false;
+    if (player.safe <= 0 && Math.hypot(b.x - px, b.y - py) < 0.5) { hit = true; return false; }
+    return true;
+  });
+  return hit;
 }
 
 const key = (x, y) => x + "," + y;
@@ -102,16 +232,20 @@ function newStage() {
     if (x + y > 8 && map[y][x] !== WALL) {
       map[y][x] = EMPTY;
       delete items[key(x, y)];
-      enemies.push(actor(x, y, 1.5 + Math.min(stage, 6) * 0.2));
+      const type = ["slime", "chaser", "gunner"][enemies.length % 3];
+      const speed = (type === "gunner" ? 1.1 : 1.4) + Math.min(stage, 6) * 0.2;
+      enemies.push(Object.assign(actor(x, y, speed), { type, cool:3 }));
     }
   }
+  fruits = []; popups = []; fruitTimer = 3;
   respawn();
   state = "play";
 }
 
 function respawn() {
   Object.assign(player, actor(1, 1, player.speed), { safe:2 });
-  bombs = []; fires = [];
+  bombs = []; fires = []; bullets = [];
+  enemies.forEach(e => { e.aim = null; e.cool = 3; });
 }
 
 function placeBomb() {
@@ -119,14 +253,14 @@ function placeBomb() {
   const x = Math.round(px), y = Math.round(py);
   if (bombs.length >= player.bombs || bombAt(x, y)) return;
   bombs.push({ x, y, time:2.5, range:player.range });
-  sound(200, 0.1);
+  SFX.place();
 }
 
 function explode(bomb) {
   const i = bombs.indexOf(bomb);
   if (i < 0) return;
   bombs.splice(i, 1);
-  sound(60, 0.5);
+  SFX.boom();
   addFire(bomb.x, bomb.y);
   for (const [dx, dy] of Object.values(DIRS)) {
     for (let n = 1; n <= bomb.range; n++) {
@@ -168,7 +302,8 @@ function wander(e) {
 
 function update(dt) {
   move(player, dt, () => DIRS[held[held.length-1]]);
-  enemies.forEach(e => move(e, dt, wander));
+  enemies.forEach(e => updateEnemy(e, dt));
+  playMusic(dt);
 
   bombs.forEach(b => b.time -= dt);
   bombs.filter(b => b.time <= 0).forEach(explode);
@@ -176,9 +311,13 @@ function update(dt) {
   fires = fires.filter(f => f.time > 0);
 
   const burning = a => { const [x, y] = pos(a); return fires.some(f => Math.abs(f.x-x) < 0.6 && Math.abs(f.y-y) < 0.6); };
-  const before = enemies.length;
-  enemies = enemies.filter(e => !burning(e));
-  score += (before - enemies.length) * 100;
+  enemies = enemies.filter(e => {
+    if (!burning(e)) return true;
+    score += ENEMY_SCORE[e.type]; SFX.kill();
+    popups.push({ x:e.x, y:e.y, text:"+" + ENEMY_SCORE[e.type], time:1 });
+    return false;
+  });
+  updateExtras(dt);
 
   const [px, py] = pos(player);
   const here = key(Math.round(px), Math.round(py));
@@ -188,16 +327,17 @@ function update(dt) {
     if (item === "r") player.range++;
     if (item === "s") player.speed = Math.min(player.speed + 0.7, 7);
     delete items[here];
-    sound(880, 0.2);
+    SFX.item();
   }
 
   player.safe -= dt;
   const touched = enemies.some(e => { const [x, y] = pos(e); return Math.hypot(x-px, y-py) < 0.7; });
-  if (burning(player) || (touched && player.safe <= 0)) {
-    sound(100, 0.8);
-    if (--lives <= 0) state = "over"; else respawn();
+  const shot = updateBullets(dt);
+  if (shot || burning(player) || (touched && player.safe <= 0)) {
+    if (--lives <= 0) { state = "over"; SFX.over(); }
+    else { SFX.die(); respawn(); }
   } else if (!enemies.length) {
-    state = "clear"; sound(1200, 0.4);
+    state = "clear"; SFX.clear();
   }
 }
 
@@ -207,6 +347,13 @@ function text(s, y, size) {
   ctx.fillStyle = "#fff"; ctx.textAlign = "center";
   ctx.font = "bold " + size + "px monospace";
   ctx.fillText(s, W*T/2, y);
+}
+function drawSoldier(X, Y, color) {
+  rect(X+8, Y+17, 16, 10, color);
+  rect(X+10, Y+10, 12, 8, "#fb8");
+  rect(X+12, Y+12, 3, 3, "#000"); rect(X+18, Y+12, 3, 3, "#000");
+  rect(X+8, Y+4, 16, 7, color); rect(X+6, Y+9, 20, 3, "#222");   // 철모
+  rect(X+9, Y+27, 5, 5, "#222"); rect(X+18, Y+27, 5, 5, "#222");
 }
 function message(title, sub) {
   rect(0, H*T/2 - 50, W*T, 100, "rgba(0,0,0,.85)");
@@ -232,6 +379,12 @@ function draw() {
       ctx.fillText({ b:"폭", r:"불", s:"속" }[item], X+16, Y+21);
     }
   }
+  ctx.textAlign = "center";
+  fruits.forEach(f => {
+    if (f.time < 2.5 && Math.floor(f.time * 8) % 2) return;   // 사라지기 전 깜박임
+    ctx.fillStyle = "#fff"; ctx.font = "24px sans-serif";
+    ctx.fillText(f.icon, f.x*T+16, f.y*T+25);
+  });
   bombs.forEach(b => {
     const r = 11 + (Math.floor(b.time * 6) % 2) * 2;
     circle(b.x*T+16, b.y*T+18, r, "#111");
@@ -241,10 +394,20 @@ function draw() {
   fires.forEach(f => { rect(f.x*T+1, f.y*T+1, T-2, T-2, "#f50"); rect(f.x*T+8, f.y*T+8, T-16, T-16, "#ff5"); });
   enemies.forEach(e => {
     const [x, y] = pos(e), X = x*T, Y = y*T;
-    circle(X+16, Y+16, 13, "#d0d");
-    rect(X+9, Y+10, 5, 7, "#fff"); rect(X+18, Y+10, 5, 7, "#fff");
-    rect(X+11, Y+13, 3, 4, "#000"); rect(X+20, Y+13, 3, 4, "#000");
+    if (e.type === "slime") {
+      circle(X+16, Y+16, 13, "#d0d");
+      rect(X+9, Y+10, 5, 7, "#fff"); rect(X+18, Y+10, 5, 7, "#fff");
+      rect(X+11, Y+13, 3, 4, "#000"); rect(X+20, Y+13, 3, 4, "#000");
+    } else {
+      drawSoldier(X, Y, e.type === "chaser" ? "#c22" : "#456");
+      if (e.type === "gunner") rect(X+21, Y+18, 11, 4, "#111");   // 총
+      if (e.aim) {
+        ctx.fillStyle = "#ff0"; ctx.font = "bold 18px monospace"; ctx.textAlign = "center";
+        ctx.fillText("!", X+28, Y+12);
+      }
+    }
   });
+  bullets.forEach(b => { circle(b.x*T+16, b.y*T+16, 5, "#000"); circle(b.x*T+16, b.y*T+16, 3, "#ff0"); });
   const [px, py] = pos(player), X = px*T, Y = py*T;
   if (player.safe <= 0 || Math.floor(player.safe * 8) % 2) {
     rect(X+10, Y+18, 12, 10, "#05f");
@@ -253,6 +416,11 @@ function draw() {
     rect(X+13, Y+9, 2, 4, "#000"); rect(X+17, Y+9, 2, 4, "#000");
     rect(X+9, Y+28, 5, 4, "#f05"); rect(X+18, Y+28, 5, 4, "#f05");
   }
+
+  popups.forEach(p => {
+    ctx.fillStyle = "#fff"; ctx.font = "bold 16px monospace"; ctx.textAlign = "center";
+    ctx.fillText(p.text, p.x*T+16, p.y*T+16);
+  });
 
   if (state === "pause") message("일시정지", touch ? "정지 버튼으로 계속" : "P 키로 계속");
   if (state === "clear") message("STAGE CLEAR!", touch ? "시작 버튼으로 다음 판" : "Enter 키로 다음 판");
@@ -264,6 +432,9 @@ function start() {
   audio.resume();
   if (state === "title" || state === "over") newGame();
   else if (state === "clear") { stage++; newStage(); }
+  else return;
+  SFX.start();
+  beat = 0; beatTime = 0.7;
 }
 function togglePause() { state = state === "play" ? "pause" : state === "pause" ? "play" : state; }
 
@@ -289,6 +460,7 @@ document.getElementById("bombBtn").onpointerdown = () => { if (state === "play")
 // 휴대폰에서 소리가 나려면 click에서 시작해야 함. blur()는 Enter 중복 입력 방지
 document.getElementById("startBtn").onclick = e => { e.target.blur(); start(); };
 document.getElementById("pauseBtn").onclick = e => { e.target.blur(); togglePause(); };
+document.getElementById("musicBtn").onclick = e => { e.target.blur(); toggleMusic(); };
 document.getElementById("touch").oncontextmenu = e => e.preventDefault();
 
 // 아이폰 사파리는 user-scalable=no를 무시하므로 확대 동작을 직접 취소
@@ -302,6 +474,7 @@ addEventListener("keydown", e => {
   if (e.code === "Enter") start();
   if (e.code === "Space" && state === "play") placeBomb();
   if (e.code === "KeyP") togglePause();
+  if (e.code === "KeyM") toggleMusic();
 });
 addEventListener("keyup", e => { const i = held.indexOf(e.code); if (i >= 0) held.splice(i, 1); });
 addEventListener("blur", () => { held.length = 0; padDir = undefined; if (state === "play") state = "pause"; });
