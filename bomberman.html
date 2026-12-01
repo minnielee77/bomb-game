@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>추억의 폭탄맨</title>
+<style>
+  body { margin:0; padding:12px; background:#000; color:#fff; font-family:"DotumChe",monospace; text-align:center; }
+  canvas { width:min(96vw,720px); image-rendering:pixelated; border:4px solid #555; }
+  #info { font-size:18px; color:#ff5; margin:8px; }
+</style>
+</head>
+<body>
+<div id="info"></div>
+<canvas id="c" width="480" height="416"></canvas>
+<p>방향키: 이동 / 스페이스: 폭탄 / Enter: 시작·다시 하기 / P: 일시정지</p>
+<script>
+const W = 15, H = 13, T = 32;
+const EMPTY = 0, WALL = 1, BRICK = 2;
+const DIRS = { ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0] };
+const ctx = document.getElementById("c").getContext("2d");
+const info = document.getElementById("info");
+const held = [];
+let map, items, bombs, fires, enemies, player, stage, lives, score, state = "title", audio;
+
+function sound(freq, dur) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = "square"; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.15, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + dur);
+  o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + dur);
+}
+
+const key = (x, y) => x + "," + y;
+const bombAt = (x, y) => bombs.find(b => b.x === x && b.y === y);
+const free = (x, y) => map[y][x] === EMPTY && !bombAt(x, y);
+// (x,y)에서 (nx,ny)로 t(0~1)만큼 이동한 실제 위치
+const pos = a => [a.x + (a.nx - a.x) * a.t, a.y + (a.ny - a.y) * a.t];
+const actor = (x, y, speed) => ({ x, y, nx:x, ny:y, t:0, speed });
+
+function newGame() {
+  stage = 1; lives = 3; score = 0;
+  player = { bombs:1, range:2, speed:4 };
+  newStage();
+}
+
+function newStage() {
+  map = []; items = {}; bombs = []; fires = [];
+  const bricks = [];
+  for (let y = 0; y < H; y++) {
+    map.push([]);
+    for (let x = 0; x < W; x++) {
+      let v = EMPTY;
+      if (x === 0 || y === 0 || x === W-1 || y === H-1 || (x % 2 === 0 && y % 2 === 0)) v = WALL;
+      else if (x + y > 3 && Math.random() < 0.45) { v = BRICK; bricks.push(key(x, y)); }
+      map[y].push(v);
+    }
+  }
+  // 일부 벽돌 밑에 아이템 숨기기 (b: 폭탄 수, r: 불길, s: 속도)
+  bricks.sort(() => Math.random() - 0.5);
+  ["b","r","s","b","r"].forEach((type, i) => { if (bricks[i]) items[bricks[i]] = type; });
+
+  enemies = [];
+  const count = Math.min(2 + stage, 8);
+  while (enemies.length < count) {
+    const x = 1 + Math.floor(Math.random() * (W-2));
+    const y = 1 + Math.floor(Math.random() * (H-2));
+    if (x + y > 8 && map[y][x] !== WALL) {
+      map[y][x] = EMPTY;
+      delete items[key(x, y)];
+      enemies.push(actor(x, y, 1.5 + Math.min(stage, 6) * 0.2));
+    }
+  }
+  respawn();
+  state = "play";
+}
+
+function respawn() {
+  Object.assign(player, actor(1, 1, player.speed), { safe:2 });
+  bombs = []; fires = [];
+}
+
+function placeBomb() {
+  const [px, py] = pos(player);
+  const x = Math.round(px), y = Math.round(py);
+  if (bombs.length >= player.bombs || bombAt(x, y)) return;
+  bombs.push({ x, y, time:2.5, range:player.range });
+  sound(200, 0.1);
+}
+
+function explode(bomb) {
+  const i = bombs.indexOf(bomb);
+  if (i < 0) return;
+  bombs.splice(i, 1);
+  sound(60, 0.5);
+  addFire(bomb.x, bomb.y);
+  for (const [dx, dy] of Object.values(DIRS)) {
+    for (let n = 1; n <= bomb.range; n++) {
+      const x = bomb.x + dx*n, y = bomb.y + dy*n;
+      if (map[y][x] === WALL) break;
+      if (map[y][x] === BRICK) {
+        map[y][x] = EMPTY; score += 10;
+        addFire(x, y, true);
+        break;
+      }
+      const other = bombAt(x, y);
+      if (other) { explode(other); break; }   // 연쇄 폭발
+      addFire(x, y);
+    }
+  }
+}
+
+function addFire(x, y, wasBrick) {
+  if (!wasBrick) delete items[key(x, y)];   // 드러난 아이템은 불에 타 없어짐
+  fires.push({ x, y, time:0.5 });
+}
+
+// 한 칸 이동을 진행. 칸 사이에 있지 않으면 choose()로 다음 방향을 고른다.
+function move(a, dt, choose) {
+  if (a.x === a.nx && a.y === a.ny) {
+    const d = choose(a);
+    if (!d || !free(a.x + d[0], a.y + d[1])) return;
+    a.nx = a.x + d[0]; a.ny = a.y + d[1]; a.t = 0;
+  }
+  a.t += a.speed * dt;
+  if (a.t >= 1) { a.x = a.nx; a.y = a.ny; a.t = 0; }
+}
+
+function wander(e) {
+  const open = Object.values(DIRS).filter(([dx, dy]) => free(e.x+dx, e.y+dy));
+  if (e.dir && open.includes(e.dir) && Math.random() < 0.8) return e.dir;
+  return e.dir = open[Math.floor(Math.random() * open.length)];
+}
+
+function update(dt) {
+  move(player, dt, () => DIRS[held[held.length-1]]);
+  enemies.forEach(e => move(e, dt, wander));
+
+  bombs.forEach(b => b.time -= dt);
+  bombs.filter(b => b.time <= 0).forEach(explode);
+  fires.forEach(f => f.time -= dt);
+  fires = fires.filter(f => f.time > 0);
+
+  const burning = a => { const [x, y] = pos(a); return fires.some(f => Math.abs(f.x-x) < 0.6 && Math.abs(f.y-y) < 0.6); };
+  const before = enemies.length;
+  enemies = enemies.filter(e => !burning(e));
+  score += (before - enemies.length) * 100;
+
+  const [px, py] = pos(player);
+  const here = key(Math.round(px), Math.round(py));
+  const item = items[here];
+  if (item) {
+    if (item === "b") player.bombs++;
+    if (item === "r") player.range++;
+    if (item === "s") player.speed = Math.min(player.speed + 0.7, 7);
+    delete items[here];
+    sound(880, 0.2);
+  }
+
+  player.safe -= dt;
+  const touched = enemies.some(e => { const [x, y] = pos(e); return Math.hypot(x-px, y-py) < 0.7; });
+  if (burning(player) || (touched && player.safe <= 0)) {
+    sound(100, 0.8);
+    if (--lives <= 0) state = "over"; else respawn();
+  } else if (!enemies.length) {
+    state = "clear"; sound(1200, 0.4);
+  }
+}
+
+function rect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
+function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+function text(s, y, size) {
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center";
+  ctx.font = "bold " + size + "px monospace";
+  ctx.fillText(s, W*T/2, y);
+}
+function message(title, sub) {
+  rect(0, H*T/2 - 50, W*T, 100, "rgba(0,0,0,.85)");
+  text(title, H*T/2 - 5, 30);
+  text(sub, H*T/2 + 30, 16);
+}
+
+function draw() {
+  rect(0, 0, W*T, H*T, "#0a0");
+  if (state === "title") return message("추억의 폭탄맨", "Enter 키를 누르세요");
+
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const X = x*T, Y = y*T;
+    if (map[y][x] === WALL) { rect(X, Y, T, T, "#aaa"); rect(X+4, Y+4, T-4, T-4, "#555"); rect(X+4, Y+4, T-8, T-8, "#888"); }
+    if (map[y][x] === BRICK) {
+      rect(X, Y, T, T, "#a50"); rect(X, Y+15, T, 2, "#620"); rect(X, Y+30, T, 2, "#620");
+      rect(X+10, Y, 2, 15, "#620"); rect(X+22, Y+17, 2, 13, "#620");
+    }
+    const item = items[key(x, y)];
+    if (item && map[y][x] === EMPTY) {
+      rect(X+4, Y+4, T-8, T-8, "#00a");
+      ctx.fillStyle = "#ff5"; ctx.textAlign = "center"; ctx.font = "bold 13px monospace";
+      ctx.fillText({ b:"폭", r:"불", s:"속" }[item], X+16, Y+21);
+    }
+  }
+  bombs.forEach(b => {
+    const r = 11 + (Math.floor(b.time * 6) % 2) * 2;
+    circle(b.x*T+16, b.y*T+18, r, "#111");
+    circle(b.x*T+12, b.y*T+14, 3, "#fff");
+    rect(b.x*T+18, b.y*T+3, 4, 6, "#ff5");
+  });
+  fires.forEach(f => { rect(f.x*T+1, f.y*T+1, T-2, T-2, "#f50"); rect(f.x*T+8, f.y*T+8, T-16, T-16, "#ff5"); });
+  enemies.forEach(e => {
+    const [x, y] = pos(e), X = x*T, Y = y*T;
+    circle(X+16, Y+16, 13, "#d0d");
+    rect(X+9, Y+10, 5, 7, "#fff"); rect(X+18, Y+10, 5, 7, "#fff");
+    rect(X+11, Y+13, 3, 4, "#000"); rect(X+20, Y+13, 3, 4, "#000");
+  });
+  const [px, py] = pos(player), X = px*T, Y = py*T;
+  if (player.safe <= 0 || Math.floor(player.safe * 8) % 2) {
+    rect(X+10, Y+18, 12, 10, "#05f");
+    circle(X+16, Y+11, 10, "#fff");
+    rect(X+11, Y+8, 10, 7, "#fb8");
+    rect(X+13, Y+9, 2, 4, "#000"); rect(X+17, Y+9, 2, 4, "#000");
+    rect(X+9, Y+28, 5, 4, "#f05"); rect(X+18, Y+28, 5, 4, "#f05");
+  }
+
+  if (state === "pause") message("일시정지", "P 키로 계속");
+  if (state === "clear") message("STAGE CLEAR!", "Enter 키로 다음 판");
+  if (state === "over") message("GAME OVER", "점수 " + score + " / Enter 키로 다시");
+}
+
+addEventListener("keydown", e => {
+  if (DIRS[e.code] || e.code === "Space") e.preventDefault();
+  if (DIRS[e.code] && !held.includes(e.code)) held.push(e.code);
+  if (e.repeat) return;
+  if (e.code === "Enter") {
+    audio = audio || new AudioContext();
+    if (state === "title" || state === "over") newGame();
+    else if (state === "clear") { stage++; newStage(); }
+  }
+  if (e.code === "Space" && state === "play") placeBomb();
+  if (e.code === "KeyP") state = state === "play" ? "pause" : state === "pause" ? "play" : state;
+});
+addEventListener("keyup", e => { const i = held.indexOf(e.code); if (i >= 0) held.splice(i, 1); });
+addEventListener("blur", () => { held.length = 0; if (state === "play") state = "pause"; });
+
+let last = 0;
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (state === "play") update(dt);
+  draw();
+  info.textContent = state === "title" ? "" : `STAGE ${stage}  목숨 ${lives}  점수 ${score}  남은 적 ${enemies.length}`;
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

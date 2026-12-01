@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>폭탄 돌리기</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#1c1c28; color:#fff; font-family:"Malgun Gothic",sans-serif; text-align:center; }
+  main { padding:16px; max-width:420px; }
+  #bomb { font-size:140px; line-height:1.3; }
+  .ticking { animation:shake .5s infinite; }
+  @keyframes shake { 25% { transform:rotate(-8deg) } 75% { transform:rotate(8deg) } }
+  #topic { font-size:26px; min-height:80px; color:#ffd54a; word-break:keep-all; }
+  button { font:inherit; font-size:20px; padding:14px 28px; margin:6px; border:0; border-radius:12px;
+           background:#ff5252; color:#fff; cursor:pointer; }
+  body.boom { background:#b71c1c; }
+</style>
+</head>
+<body>
+<main>
+  <h1>폭탄 돌리기</h1>
+  <p>제시어에 맞는 답을 말하고 다음 사람에게 넘기세요.<br>터질 때 들고 있는 사람이 벌칙!</p>
+  <div id="bomb">💣</div>
+  <div id="topic">시작 버튼을 눌러 주세요</div>
+  <button id="start">시작</button>
+</main>
+<script>
+const topics = ["과일 이름","동물 이름","나라 이름","라면 이름","'사'로 시작하는 단어",
+  "빨간색인 것","편의점에서 파는 것","영화 제목","운동 종목","학교에 있는 것","김치 종류","아이스크림 이름"];
+const bomb = document.getElementById("bomb");
+const topic = document.getElementById("topic");
+const start = document.getElementById("start");
+let audio, tickTimer, endAt;
+
+function beep(freq, dur, type) {
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.3, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + dur);
+  o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + dur);
+}
+
+// 남은 시간이 줄수록 똑딱 소리가 빨라짐
+function tick() {
+  const left = endAt - Date.now();
+  if (left <= 0) return explode();
+  beep(900, 0.07, "square");
+  const gap = left < 5000 ? 200 : left < 10000 ? 450 : 800;
+  tickTimer = setTimeout(tick, Math.min(gap, left));
+}
+
+function explode() {
+  clearTimeout(tickTimer);
+  beep(70, 1.2, "sawtooth");
+  document.body.classList.add("boom");
+  bomb.classList.remove("ticking");
+  bomb.textContent = "💥";
+  topic.textContent = "펑! 폭탄을 든 사람이 벌칙!";
+  start.textContent = "다시 하기";
+  start.hidden = false;
+}
+
+start.onclick = () => {
+  audio = audio || new AudioContext();
+  audio.resume();
+  document.body.classList.remove("boom");
+  bomb.textContent = "💣";
+  bomb.classList.add("ticking");
+  topic.textContent = "제시어: " + topics[Math.floor(Math.random() * topics.length)];
+  start.hidden = true;
+  endAt = Date.now() + 15000 + Math.random() * 30000; // 15~45초, 화면에는 숨김
+  tick();
+};
+</script>
+</body>
+</html>
