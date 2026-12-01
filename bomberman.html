@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>추억의 폭탄맨</title>
 <style>
   body { margin:0; padding:12px; background:#000; color:#fff; font-family:"DotumChe",monospace; text-align:center; }
@@ -18,6 +18,9 @@
   #touch #bombBtn { width:96px; height:96px; background:#d32f2f; font-size:22px; }
   @media (any-pointer: coarse) {
     body { overscroll-behavior:none; }
+    /* 두 번 탭·두 손가락 확대와 글자 선택 막기 */
+    * { touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+        -webkit-tap-highlight-color:transparent; }
     #touch { display:flex; }
     #keys { display:none; }
     canvas { width:min(94vw, 720px, calc((100vh - 250px) * 1.15)); }
@@ -287,6 +290,10 @@ document.getElementById("bombBtn").onpointerdown = () => { if (state === "play")
 document.getElementById("startBtn").onclick = e => { e.target.blur(); start(); };
 document.getElementById("pauseBtn").onclick = e => { e.target.blur(); togglePause(); };
 document.getElementById("touch").oncontextmenu = e => e.preventDefault();
+
+// 아이폰 사파리는 user-scalable=no를 무시하므로 확대 동작을 직접 취소
+for (const type of ["gesturestart", "gesturechange", "touchmove", "dblclick"])
+  addEventListener(type, e => e.preventDefault(), { passive:false });
 
 addEventListener("keydown", e => {
   if (DIRS[e.code] || e.code === "Space") e.preventDefault();
