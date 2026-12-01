@@ -8,12 +8,40 @@
   body { margin:0; padding:12px; background:#000; color:#fff; font-family:"DotumChe",monospace; text-align:center; }
   canvas { width:min(96vw,720px); image-rendering:pixelated; border:4px solid #555; }
   #info { font-size:18px; color:#ff5; margin:8px; }
+  #touch { display:none; justify-content:space-between; align-items:center; max-width:480px; margin:12px auto 0;
+           user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none; }
+  #touch button { border:0; border-radius:50%; background:#444; color:#fff; font:bold 18px sans-serif; touch-action:none; }
+  #pad { width:156px; height:156px; display:grid; grid-template:repeat(3,1fr) / repeat(3,1fr); touch-action:none; }
+  #pad span { background:#444; display:flex; align-items:center; justify-content:center; font-size:22px; }
+  #menu { display:flex; flex-direction:column; gap:12px; }
+  #menu button { width:72px; height:44px; border-radius:22px; font-size:15px; }
+  #touch #bombBtn { width:96px; height:96px; background:#d32f2f; font-size:22px; }
+  @media (any-pointer: coarse) {
+    body { overscroll-behavior:none; }
+    #touch { display:flex; }
+    #keys { display:none; }
+    canvas { width:min(94vw, 720px, calc((100vh - 250px) * 1.15)); }
+  }
+  @media (any-pointer: coarse) and (orientation: landscape) {
+    canvas { width:min(100vw - 360px, calc((100vh - 70px) * 1.15)); }
+    #touch { position:fixed; left:12px; right:12px; bottom:12px; max-width:none; align-items:flex-end; pointer-events:none; }
+    #touch > * { pointer-events:auto; }
+  }
 </style>
 </head>
 <body>
 <div id="info"></div>
 <canvas id="c" width="480" height="416"></canvas>
-<p>방향키: 이동 / 스페이스: 폭탄 / Enter: 시작·다시 하기 / P: 일시정지</p>
+<p id="keys">방향키: 이동 / 스페이스: 폭탄 / Enter: 시작·다시 하기 / P: 일시정지</p>
+<div id="touch">
+  <div id="pad">
+    <i></i><span>▲</span><i></i>
+    <span>◀</span><span></span><span>▶</span>
+    <i></i><span>▼</span><i></i>
+  </div>
+  <div id="menu"><button id="startBtn">시작</button><button id="pauseBtn">정지</button></div>
+  <button id="bombBtn">폭탄</button>
+</div>
 <script>
 const W = 15, H = 13, T = 32;
 const EMPTY = 0, WALL = 1, BRICK = 2;
@@ -21,6 +49,7 @@ const DIRS = { ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,
 const ctx = document.getElementById("c").getContext("2d");
 const info = document.getElementById("info");
 const held = [];
+const touch = matchMedia("(any-pointer: coarse)").matches;
 let map, items, bombs, fires, enemies, player, stage, lives, score, state = "title", audio;
 
 function sound(freq, dur) {
@@ -184,7 +213,7 @@ function message(title, sub) {
 
 function draw() {
   rect(0, 0, W*T, H*T, "#0a0");
-  if (state === "title") return message("추억의 폭탄맨", "Enter 키를 누르세요");
+  if (state === "title") return message("추억의 폭탄맨", touch ? "시작 버튼을 누르세요" : "Enter 키를 누르세요");
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const X = x*T, Y = y*T;
@@ -222,25 +251,53 @@ function draw() {
     rect(X+9, Y+28, 5, 4, "#f05"); rect(X+18, Y+28, 5, 4, "#f05");
   }
 
-  if (state === "pause") message("일시정지", "P 키로 계속");
-  if (state === "clear") message("STAGE CLEAR!", "Enter 키로 다음 판");
-  if (state === "over") message("GAME OVER", "점수 " + score + " / Enter 키로 다시");
+  if (state === "pause") message("일시정지", touch ? "정지 버튼으로 계속" : "P 키로 계속");
+  if (state === "clear") message("STAGE CLEAR!", touch ? "시작 버튼으로 다음 판" : "Enter 키로 다음 판");
+  if (state === "over") message("GAME OVER", "점수 " + score + (touch ? " / 시작 버튼으로 다시" : " / Enter 키로 다시"));
 }
+
+function start() {
+  audio = audio || new AudioContext();
+  audio.resume();
+  if (state === "title" || state === "over") newGame();
+  else if (state === "clear") { stage++; newStage(); }
+}
+function togglePause() { state = state === "play" ? "pause" : state === "pause" ? "play" : state; }
+
+// 터치 조작: 방향패드는 손가락을 떼지 않고 밀어서 방향을 바꿀 수 있음
+const pad = document.getElementById("pad");
+let padDir;
+function setPad(dir) {
+  if (dir === padDir) return;
+  if (padDir) held.splice(held.indexOf(padDir) >>> 0, 1);
+  padDir = dir;
+  if (dir) held.push(dir);
+}
+function steer(e) {
+  const r = pad.getBoundingClientRect();
+  const dx = e.clientX - (r.left + r.width/2), dy = e.clientY - (r.top + r.height/2);
+  if (Math.hypot(dx, dy) < 12) return;
+  setPad(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "ArrowRight" : "ArrowLeft") : (dy > 0 ? "ArrowDown" : "ArrowUp"));
+}
+pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); steer(e); };
+pad.onpointermove = e => { if (pad.hasPointerCapture(e.pointerId)) steer(e); };
+pad.onpointerup = pad.onpointercancel = pad.onlostpointercapture = () => setPad();
+document.getElementById("bombBtn").onpointerdown = () => { if (state === "play") placeBomb(); };
+// 휴대폰에서 소리가 나려면 click에서 시작해야 함. blur()는 Enter 중복 입력 방지
+document.getElementById("startBtn").onclick = e => { e.target.blur(); start(); };
+document.getElementById("pauseBtn").onclick = e => { e.target.blur(); togglePause(); };
+document.getElementById("touch").oncontextmenu = e => e.preventDefault();
 
 addEventListener("keydown", e => {
   if (DIRS[e.code] || e.code === "Space") e.preventDefault();
   if (DIRS[e.code] && !held.includes(e.code)) held.push(e.code);
   if (e.repeat) return;
-  if (e.code === "Enter") {
-    audio = audio || new AudioContext();
-    if (state === "title" || state === "over") newGame();
-    else if (state === "clear") { stage++; newStage(); }
-  }
+  if (e.code === "Enter") start();
   if (e.code === "Space" && state === "play") placeBomb();
-  if (e.code === "KeyP") state = state === "play" ? "pause" : state === "pause" ? "play" : state;
+  if (e.code === "KeyP") togglePause();
 });
 addEventListener("keyup", e => { const i = held.indexOf(e.code); if (i >= 0) held.splice(i, 1); });
-addEventListener("blur", () => { held.length = 0; if (state === "play") state = "pause"; });
+addEventListener("blur", () => { held.length = 0; padDir = undefined; if (state === "play") state = "pause"; });
 
 let last = 0;
 function loop(now) {
